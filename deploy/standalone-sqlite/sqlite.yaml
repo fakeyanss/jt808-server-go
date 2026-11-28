@@ -34,9 +34,10 @@ mediaUpload:
   dir: "./data/media-uploads"
 
 admin:
-  enable: false
-  addr: "127.0.0.1:9000"
-  token: ""
+  # standalone 同样通过管理面暴露 /metrics；容器内监听 0.0.0.0 便于宿主机抓取。
+  enable: true
+  addr: "0.0.0.0:9000"
+  token: "admin-token"  # 留空即整个管理面免鉴权
 
 probes:
   addr: "127.0.0.1:9105"

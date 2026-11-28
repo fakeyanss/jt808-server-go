@@ -7,7 +7,8 @@
 #   - 结束时从 /metrics 取连接数、待应答数、应答超时与 outbox 指标。
 #
 # 用法：bash scripts/loadtest.sh [持续秒数]，默认 60 秒。
-# 可用环境变量：LOAD_CONCURRENCY(默认 200) / LOAD_TCP_PORT / LOAD_HTTP_PORT / LOAD_ADMIN_PORT。
+# 可用环境变量：LOAD_CONCURRENCY(默认 200) / LOAD_TCP_PORT / LOAD_HTTP_PORT / LOAD_ADMIN_PORT /
+# LOAD_ADMIN_TOKEN(默认空，即管理面免鉴权)。
 set -u
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -18,7 +19,7 @@ TCP_PORT=${LOAD_TCP_PORT:-18080}
 UDP_PORT=$((TCP_PORT + 1))
 HTTP_PORT=${LOAD_HTTP_PORT:-18008}
 ADMIN_PORT=${LOAD_ADMIN_PORT:-19000}
-TOKEN="loadtest"
+TOKEN=${LOAD_ADMIN_TOKEN:-}
 
 if ! command -v go >/dev/null 2>&1; then
   echo "loadtest: go toolchain not found in PATH" >&2
@@ -49,14 +50,14 @@ sed -E \
   -e 's|(udpPort: )"7201"|\1""|' \
   "$ROOT/conf/default.yaml" >"$WORK/run/server.yaml"
 
-# admin 默认关闭；压测需要指标，这里打开并绑定本机端口。
+# 压测需要指标：强制开启管理面、绑定本机端口并覆盖 token。
 python3 - "$WORK/run/server.yaml" "$ADMIN_PORT" "$TOKEN" <<'PY'
 import re, sys
 path, port, token = sys.argv[1], sys.argv[2], sys.argv[3]
 text = open(path).read()
 text = re.sub(r'(admin:\n  enable: )false', r'\1true', text)
 text = re.sub(r'(admin:\n  enable: true\n  addr: )"[^"]*"', lambda m: m.group(1) + '"127.0.0.1:' + port + '"', text)
-text = re.sub(r'(admin:\n  enable: true\n  addr: "127.0.0.1:%s"\n  token: )""' % port, lambda m: m.group(1) + '"' + token + '"', text)
+text = re.sub(r'(admin:\n  enable: true\n  addr: "127.0.0.1:%s"\n  token: )"[^"]*"' % port, lambda m: m.group(1) + '"' + token + '"', text)
 open(path, 'w').write(text)
 PY
 
@@ -95,7 +96,11 @@ sleep "$DURATION"
 TOP_LINE=$(top -l 2 -s 1 -pid "$SERVER_PID" -stats pid,mem,cpu 2>/dev/null | awk 'NF>=3 && $1 ~ /^[0-9]+$/ {line=$0} END{print line}')
 RSS_MB=$(awk '{v=$2; if (v ~ /G$/) {sub("G","",v); v=v*1024} else if (v ~ /M$/) {sub("M","",v)} else if (v ~ /K$/) {sub("K","",v); v=v/1024} print int(v+0)}' <<<"$TOP_LINE")
 CPU=$(awk '{print $3+0}' <<<"$TOP_LINE")
-METRICS=$(curl -fsS -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$ADMIN_PORT/metrics" 2>/dev/null || true)
+if [ -n "$TOKEN" ]; then
+  METRICS=$(curl -fsS -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$ADMIN_PORT/metrics" 2>/dev/null || true)
+else
+  METRICS=$(curl -fsS "http://127.0.0.1:$ADMIN_PORT/metrics" 2>/dev/null || true)
+fi
 READY=$(curl -fsS "http://127.0.0.1:$ADMIN_PORT/readyz" 2>/dev/null || true)
 
 kill "$CLIENT_PID" 2>/dev/null

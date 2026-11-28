@@ -56,9 +56,10 @@ mediaUpload:
   dir: "./data/blobs"
 
 admin:
-  enable: false
-  addr: "127.0.0.1:9000"
-  token: "admin-token"
+  # 附件角色只暴露 /healthz、/readyz 与 /metrics（attachments_*，scope=local）。
+  enable: true
+  addr: "0.0.0.0:9009"
+  token: "admin-token"  # 留空即整个管理面免鉴权
 
 api:
   auth:

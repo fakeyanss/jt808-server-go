@@ -66,6 +66,7 @@ services:
       JT808_PROBE_ADDR: 127.0.0.1:9108
     ports:
       - "8008:8008/tcp"   # 业务 API
+      - "9000:9000/tcp"   # 管理面 /metrics（仅建议监控网段可达）
     volumes:
       - ./control.yaml:/etc/jt808/control.yaml:ro
       - jt808-control-data:/app/data
@@ -86,6 +87,7 @@ services:
     ports:
       - "8080:8080/tcp"   # 808 终端接入
       - "8081:8081/udp"   # 808 终端接入
+      - "9006:9000/tcp"   # 管理面 /metrics
     volumes:
       - ./signal.yaml:/etc/jt808/signal.yaml:ro
       - jt808-signal-data:/app/data
@@ -106,6 +108,7 @@ services:
       - "7300:7300/tcp"   # 1078 RTP
       - "7300:7300/udp"   # 1078 RTP
       - "7301:7301/tcp"   # 媒体内部 HTTP / FLV
+      - "9007:9000/tcp"   # 管理面 /metrics
     volumes:
       - ./media.yaml:/etc/jt808/media.yaml:ro
       - jt808-media-data:/app/data
@@ -130,6 +133,7 @@ services:
       - "7401:7401/udp"   # 苏标附件 UDP
       - "7500:7500/tcp"   # 1078 FTP 控制通道
       - "7501-7510:7501-7510/tcp"  # 1078 FTP 被动数据端口
+      - "9009:9000/tcp"   # 管理面 /metrics
     volumes:
       - ./attachment.yaml:/etc/jt808/attachment.yaml:ro
       - jt808-attachment-data:/app/data

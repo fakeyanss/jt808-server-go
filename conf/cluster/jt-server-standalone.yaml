@@ -46,9 +46,10 @@ mediaUpload:
   dir: "./data/media-uploads"
 
 admin:
-  enable: false
+  # standalone 同样通过管理面暴露 /metrics，并按实际启用的能力合并指标组。
+  enable: true
   addr: "127.0.0.1:9000"
-  token: "admin-token"
+  token: "admin-token"  # 留空即整个管理面免鉴权
 
 api:
   auth:

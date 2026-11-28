@@ -183,21 +183,21 @@ FTP 上传请求示例：
 
 ## 7. 管理面
 
-管理面独立于业务 API，默认不启动。开启后监听 `admin.addr`，除探针外要求 Bearer token：
+管理面独立于业务 API，镜像内置配置默认不启动（`conf/default.yaml` 样例已开启）。开启后监听 `admin.addr`，四个角色都会启动；`admin.token` 非空时除 `/healthz`、`/readyz` 外要求 Bearer token，token 为空时整个管理面免鉴权（启动时 WARN）：
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
 | GET | `/healthz` | 否 | 存活探针 |
 | GET | `/readyz` | 否 | 就绪探针，失败返回 503 |
 | GET | `/ping` | 是 | 连通性检查 |
-| GET | `/metrics` | 是 | Prometheus 文本指标 |
-| GET | `/sessions` | 是 | 当前实例会话列表 |
-| GET | `/sessions/:phone` | 是 | 当前实例会话详情 |
-| DELETE | `/sessions/:phone` | 是 | 强制断开当前实例上的会话 |
-| GET | `/locations` | 是 | 历史分页查询，必须带 `phone`、`from`、`to` |
-| GET | `/alarms` | 是 | 历史分页查询，必须带 `phone`、`from`、`to` |
+| GET | `/metrics` | 是 | Prometheus 文本指标，所有角色可用 |
+| GET | `/sessions` | 是 | 当前实例会话列表（仅 control/standalone） |
+| GET | `/sessions/:phone` | 是 | 当前实例会话详情（仅 control/standalone） |
+| DELETE | `/sessions/:phone` | 是 | 强制断开当前实例上的会话（仅 control/standalone） |
+| GET | `/locations` | 是 | 历史分页查询，必须带 `phone`、`from`、`to`（仅 control/standalone） |
+| GET | `/alarms` | 是 | 历史分页查询，必须带 `phone`、`from`、`to`（仅 control/standalone） |
 
-会话类接口只作用于当前进程；集群下跨实例无效。`/locations` 在 `memory` 后端不可用。
+`/metrics` 的序列带 `role` 标签，媒体与附件指标额外带 `scope`（`local`/`remote`）；各角色只输出自己承担的指标组。会话类接口只作用于当前进程；集群下跨实例无效。`/locations` 在 `memory` 后端不可用。
 
 ## 8. 相关文档
 

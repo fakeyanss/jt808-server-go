@@ -54,7 +54,7 @@ go list -deps ./cmd/jt-signal ./cmd/jt-media ./cmd/jt-attachment \
 | `internal/downlinkhttp/` | control → 网关下行 HTTP 的 client、router 与 server | 与 `uplink` 对称，不混入上行逻辑 |
 | `internal/internalapi/` | 服务间内部 HTTP 的路径常量与上行事件信封（`/internal/v1/*`） | 只描述线上契约，不对公网暴露，不放请求处理 |
 | `internal/api/` | 对外管理面 HTTP（`/api/*`）：设备、位置、下行、媒体/附件/播放接口 | 路由表只做声明；handler 按资源分文件，请求结构、校验与处理分离；仓储由装配层注入 |
-| `internal/adminapi/` | 管理面 HTTP：健康/就绪/指标/会话/历史 | `Dependencies` 显式注入 |
+| `internal/adminapi/` | 管理面 HTTP：健康/就绪/指标全角色可用，会话/历史仅 control | `Dependencies.Ops` 决定运维路由是否注册；`Dependencies` 显式注入 |
 | `internal/contracts/` | 跨进程最小信封：`UplinkSink`、`Downlink`、终端应答 | 不再承载媒体、附件与对象存储类型 |
 | `internal/contracts/media/` | 媒体端点、租约、`MediaAllocator`、`MediaReader` 与调度错误码 | 只放媒体领域契约 |
 | `internal/contracts/attachment/` | 附件端点、租约、`AttachmentAllocator`、进度与 FTP 登录错误 | 只放附件领域契约 |
@@ -74,7 +74,7 @@ go list -deps ./cmd/jt-signal ./cmd/jt-media ./cmd/jt-attachment \
 | `internal/retention/` | 保留期分批清理与孤儿文件回收 | 清理按对象 key 前缀隔离 |
 | `internal/runtime/` | 连接注册表、分包、重传与各类等待 broker | 显式注入，业务层不取全局 |
 | `internal/coordination/` | 多副本租约与共享 TTL 去重 | 不参与协议处理 |
-| `internal/observability/`、`internal/httpguard/` | 指标、就绪探针；鉴权、限流、审计中间件 | 中间件与 handler 分离 |
+| `internal/observability/`、`internal/httpguard/` | 指标组与角色过滤、就绪探针；鉴权、限流、审计中间件 | 指标按 `Role`/`Group` 注册；中间件与 handler 分离 |
 | `internal/action/` | 终端接入生命周期钩子、事件过滤、HTTP 回调出口 | 只依赖 `pkg/routines` |
 | `internal/config/` | 全量配置结构、解析与校验 | 字段与 `conf/default.yaml`、`docs/configuration.md` 同步 |
 | `internal/codec/` | GBK、哈希、十六进制、行政区划查询 | 通用编解码工具 |

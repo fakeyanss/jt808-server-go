@@ -64,7 +64,7 @@ ENV TZ=Asia/Shanghai \
     JT808_PROBE_ADDR=127.0.0.1:9105
 
 # standalone 默认监听端口；角色容器的端口见 docs/installation.md。
-EXPOSE 8080/tcp 8081/udp 8008/tcp 7200/tcp 7201/udp 9105/tcp
+EXPOSE 8080/tcp 8081/udp 8008/tcp 7200/tcp 7201/udp 9000/tcp 9105/tcp
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
   CMD ["/usr/local/bin/jt808-healthcheck"]
