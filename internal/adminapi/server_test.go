@@ -128,12 +128,33 @@ func TestAdminMetricsRequiresToken(t *testing.T) {
 	recorder := doRequest(t, serv.Handler(), http.MethodGet, "/metrics", "")
 	require.Equal(t, http.StatusUnauthorized, recorder.Code)
 
+	recorder = doRequest(t, serv.Handler(), http.MethodGet, "/metrics", "wrong")
+	require.Equal(t, http.StatusUnauthorized, recorder.Code)
+
 	recorder = doRequest(t, serv.Handler(), http.MethodGet, "/metrics", "secret")
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.Equal(t, "text/plain; version=0.0.4; charset=utf-8", recorder.Header().Get("Content-Type"))
 	require.Contains(t, recorder.Body.String(), `jt808_sessions_connected{role="gateway"} 0`)
 	require.NotContains(t, recorder.Body.String(), "jt808_attachments_completed_total")
 	require.NotContains(t, recorder.Body.String(), "jt808_outbox_pending")
+}
+
+// token 为空表示整个管理面免鉴权：指标与运维路由都不要求 Authorization。
+func TestAdminAuthDisabledWhenTokenEmpty(t *testing.T) {
+	serv := NewServer(testOptions("", 100, 200), Dependencies{
+		Conn: runtime.NewConnectionRegistry(),
+		Probes: &observability.Provider{
+			Role:   observability.RoleStandalone,
+			Groups: []observability.Group{observability.GroupSessions},
+		},
+		Role: observability.RoleStandalone,
+		Ops:  true,
+	})
+
+	for _, path := range []string{"/healthz", "/readyz", "/ping", "/metrics", "/sessions"} {
+		recorder := doRequest(t, serv.Handler(), http.MethodGet, path, "")
+		require.Equal(t, http.StatusOK, recorder.Code, "path=%s", path)
+	}
 }
 
 // 会话与历史接口只在 control 角色注册；其它角色只保留探针与指标。

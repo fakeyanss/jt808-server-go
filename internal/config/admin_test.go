@@ -22,15 +22,19 @@ func TestParseAdminDisabledByDefault(t *testing.T) {
 	require.False(t, enabled)
 }
 
-func TestParseAdminRequiresTokenWhenEnabled(t *testing.T) {
+func TestParseAdminAllowsEmptyToken(t *testing.T) {
 	cfg := &Config{Admin: &adminConf{Enable: true}}
-	_, enabled, err := cfg.ParseAdmin()
-	require.Error(t, err)
-	require.False(t, enabled)
+	opts, enabled, err := cfg.ParseAdmin()
+	require.NoError(t, err)
+	require.True(t, enabled)
+	require.Empty(t, opts.Token)
+	require.Equal(t, DefaultAdminAddr, opts.Addr)
 
 	cfg.Admin.Token = "   "
-	_, _, err = cfg.ParseAdmin()
-	require.Error(t, err)
+	opts, enabled, err = cfg.ParseAdmin()
+	require.NoError(t, err)
+	require.True(t, enabled)
+	require.Empty(t, opts.Token)
 }
 
 func TestParseAdminDefaultsAndOverrides(t *testing.T) {

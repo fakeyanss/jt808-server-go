@@ -1112,16 +1112,14 @@ func (c *Config) ParseProbes() (addr string, enabled bool, err error) {
 
 // ParseAdmin 解析并校验 admin 配置。
 // 返回 enabled=false 表示管理面未开启，进程不监听管理端口。
-// 开启时 token 必须非空、addr 必须是合法 host:port、限流参数必须为正数。
+// 开启时 token 可为空（空表示整个管理面免鉴权），addr 必须是合法 host:port，
+// 限流参数必须为正数。
 func (c *Config) ParseAdmin() (options AdminOptions, enabled bool, err error) {
 	if c == nil || c.Admin == nil || !c.Admin.Enable {
 		return AdminOptions{}, false, nil
 	}
 	conf := c.Admin
 	token := strings.TrimSpace(conf.Token)
-	if token == "" {
-		return AdminOptions{}, false, fmt.Errorf("admin.token is required when admin.enable is true")
-	}
 	addr := strings.TrimSpace(conf.Addr)
 	if addr == "" {
 		addr = DefaultAdminAddr

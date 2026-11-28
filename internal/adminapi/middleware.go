@@ -28,9 +28,13 @@ func recoveryMiddleware() gin.HandlerFunc {
 }
 
 // authMiddleware 校验 Authorization: Bearer <token>。
-// 缺少凭据、方案不匹配与 token 错误统一返回 401，避免用状态码泄露 token 是否正确。
+// token 为空表示整个管理面免鉴权，直接放行；非空时缺少凭据、方案不匹配与
+// token 错误统一返回 401，避免用状态码泄露 token 是否正确。
 func authMiddleware(token string) gin.HandlerFunc {
 	const scheme = "Bearer "
+	if token == "" {
+		return func(c *gin.Context) { c.Next() }
+	}
 	return func(c *gin.Context) {
 		header := strings.TrimSpace(c.GetHeader("Authorization"))
 		if len(header) < len(scheme) || !strings.EqualFold(header[:len(scheme)], scheme) {
@@ -115,8 +119,9 @@ func (l *rateLimiter) cleanupIdle(now time.Time) {
 	}
 }
 
-// rateLimitMiddleware 按配置维度对已鉴权请求限流。
-// keyBy=source 按来源 IP 隔离，keyBy=credential 按凭据隔离（当前单 token 等价于全局）。
+// rateLimitMiddleware 按配置维度对请求限流。
+// keyBy=source 按来源 IP 隔离；keyBy=credential 按凭据隔离（单 token 等价全局），
+// token 为空时没有凭据可用，自动回落为按来源 IP。
 func rateLimitMiddleware(limiter *rateLimiter, keyBy string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		key := c.ClientIP()

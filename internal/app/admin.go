@@ -264,6 +264,12 @@ func (d *deps) startAdmin() {
 			Str("role", string(probes.Role)).
 			Bool("ops_routes", hasControl).
 			Msg("Admin API enabled: /healthz, /readyz and /metrics are served")
+		if adminOptions.Token == "" {
+			log.Warn().
+				Str("addr", adminOptions.Addr).
+				Str("role", string(probes.Role)).
+				Msg("Admin API authentication is disabled (admin.token is empty); /metrics and ops routes are open to anyone who can reach the listener")
+		}
 	} else {
 		log.Info().Str("role", string(probes.Role)).Msg("Admin API disabled (admin.enable=false); /metrics is not exposed")
 	}
