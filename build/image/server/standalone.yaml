@@ -35,6 +35,7 @@ mediaUpload:
   dir: "./data/media-uploads"
 
 admin:
+  # 镜像默认不开启管理面；需要 /metrics 时设置 enable=true。token 留空即整个管理面免鉴权。
   enable: false
   addr: "127.0.0.1:9000"
   token: ""

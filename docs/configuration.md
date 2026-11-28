@@ -89,12 +89,18 @@
 |---|---|---|
 | `api.auth.token` | 空 | Bearer token；空表示关闭鉴权，生产必须配置 |
 | `api.rateLimit.ratePerSecond` / `burst` | `50` / `100` | 按来源 IP 的令牌桶 |
-| `admin.enable` | `false` | 是否启动独立管理面 |
-| `admin.addr` / `token` | `127.0.0.1:9000` / 空 | 开启时 token 必填 |
-| `admin.rateLimit.ratePerSecond` / `burst` / `keyBy` | `10` / `20` / `credential` | `keyBy` 可选 `credential` 或 `source` |
-| `probes.addr` | 空 | 独立探针监听；五个角色二进制必须配置 |
+| `admin.enable` | `false` | 是否启动管理面监听；开启后四个角色都提供 `/metrics` |
+| `admin.addr` / `token` | `127.0.0.1:9000` / 空 | token 为空表示整个管理面免鉴权（启动时 WARN）；生产建议配置。同机多角色必须用不同端口 |
+| `admin.rateLimit.ratePerSecond` / `burst` / `keyBy` | `10` / `20` / `credential` | `keyBy` 可选 `credential` 或 `source`；token 为空时 `credential` 回落为按来源 IP |
+| `probes.addr` | 空 | 独立探针监听；四个集群角色二进制必须配置，standalone 可选 |
 
 管理面与探针可以同时开启，但端口不能相同。探针只暴露 `/healthz` 与 `/readyz`，不鉴权。
+
+管理面在四个角色上都会启动，但路由按角色注册：`/healthz`、`/readyz`、`/metrics` 全角色可用；`/sessions`、`/sessions/:phone`、`/locations`、`/alarms` 只在 control（含 standalone）注册，其它角色请求返回 404，并在启动日志中带 `ops_routes=false`。`/metrics` 带 `role` 标签，媒体与附件指标额外带 `scope`。
+
+`admin.token` 为空时**整个管理面**免鉴权（包括 `/metrics` 与运维/历史路由），启动日志会打 `Admin API authentication is disabled` 的 WARN；非空时所有受保护路由统一要求 `Authorization: Bearer <token>`。管理面监听地址若能被他方访问，生产必须配置 token。
+
+同机部署四个角色时用 `admin.addr` 错开端口；`conf/cluster/` 样例为 control `0.0.0.0:9000`、signal `0.0.0.0:9006`、media `0.0.0.0:9007`、attachment `0.0.0.0:9009`。容器内统一监听 `0.0.0.0:9000`，由编排映射宿主机端口。
 
 ## 5. 上行出口与可靠性
 

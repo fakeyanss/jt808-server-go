@@ -28,9 +28,11 @@ mediaUpload:
   dir: "./data/media-uploads"
 
 admin:
-  enable: false
-  addr: "127.0.0.1:9000"
-  token: "admin-token"
+  # 网关只暴露 /healthz、/readyz 与 /metrics；会话/历史接口仅 control 注册。
+  # 同机多角色时端口需错开（control 9000、signal 9006、media 9007、attachment 9009）。
+  enable: true
+  addr: "0.0.0.0:9006"
+  token: "admin-token"  # 留空即整个管理面免鉴权
 
 api:
   auth:

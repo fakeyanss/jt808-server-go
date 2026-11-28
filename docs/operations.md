@@ -4,14 +4,16 @@
 
 ## 1. 探针与健康检查
 
-每个角色二进制通过 `probes.addr` 暴露独立探针，只提供两个接口，不做鉴权：
+四个集群角色二进制必须配置 `probes.addr`（standalone 可选），探针只提供两个接口，不做鉴权：
 
 | 接口 | 语义 |
 |---|---|
 | `GET /healthz` | 进程存活，恒返回 `200 {"status":"ok"}` |
 | `GET /readyz` | 逐项执行真实依赖检查；任一失败返回 `503` 与 `status: not ready` |
 
-`admin.enable=true` 时管理面也提供 `/healthz`、`/readyz`，并额外提供 `/metrics` 等接口。管理面与探针端口不能相同。
+`admin.enable=true` 时四个角色都会启动管理面监听：所有角色提供 `/healthz`、`/readyz` 与 `/metrics`；`/sessions`、`/locations`、`/alarms` 这些运维与历史接口只在 control（含 standalone）注册。管理面与探针端口不能相同。
+
+启动日志会明确标注角色与路由：`Admin API enabled: /healthz, /readyz and /metrics are served`（字段 `role`、`ops_routes`）；关闭时为 `Admin API disabled (admin.enable=false); /metrics is not exposed`；监听失败直接 `Fail to listen admin API addr` 并退出。
 
 `/readyz` 检查项按角色装配：
 
@@ -29,11 +31,27 @@
 
 ## 2. 指标
 
-`/metrics` 为 Prometheus 文本格式，管理面 Bearer token 鉴权：
+`/metrics` 挂在管理面监听上（`admin.enable` / `admin.addr` / `admin.token`），四个角色都提供，Prometheus 文本格式。配置了 `admin.token` 时要求 Bearer token；token 为空时整个管理面免鉴权，启动日志会打 WARN。token 为空时 `admin.rateLimit.keyBy=credential` 没有凭据可用，限流按来源 IP 生效。
 
 ```sh
+# token 非空
 curl -fsS -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:9000/metrics
+
+# token 为空（免鉴权）
+curl -fsS http://127.0.0.1:9000/metrics
 ```
+
+同机部署多个角色时用 `admin.addr` 错开端口（`conf/cluster/` 样例：control 9000、signal 9006、media 9007、attachment 9009）；容器内统一监听 `0.0.0.0:9000`，由 compose/编排映射不同宿主机端口。
+
+所有序列都带 `role` 标签；`jt808_media_streams` 与 `jt808_attachments_*` 额外带 `scope`（`local` 本进程 / `remote` control 远端聚合）。各角色只注册自己真实产生的指标组，未承担的职责不会输出恒 0 序列：
+
+| 角色 | 指标组 |
+|---|---|
+| gateway | 会话与应答、上行出口（sink 投递/队列/超限） |
+| control | outbox、terminal_reply、网关/媒体节点、下行目录路由、fencing、clock skew、媒体文件、media allocations、ftp1078、retention、orphan、`media_streams(scope=remote)` |
+| media | `jt808_media_streams(scope=local)` |
+| attachment | `jt808_attachments_active/completed_total(scope=local)`、`jt808_attachment_trigger_skipped_total` |
+| standalone | 按实际启用的能力合并上述指标组，不输出恒 0 序列 |
 
 核心指标：
 
@@ -43,9 +61,15 @@ curl -fsS -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:9000/metrics
 | `jt808_ack_pending` | 当前等待终端应答的在途项 |
 | `jt808_ack_timeouts_total` | 重传耗尽仍未收到应答的累计次数 |
 | `jt808_outbox_pending` / `jt808_outbox_expired` | outbox 待投递与过期命令数 |
-| `jt808_media_streams` | 进行中的 1078 媒体会话数 |
-| `jt808_attachments_active` / `jt808_attachments_completed_total` | 进行中与已完成附件数 |
+| `jt808_media_streams{scope}` | 进行中的 1078 媒体会话数；`remote` 为 control 远端聚合，`local` 为本进程 |
+| `jt808_attachments_active` / `jt808_attachments_completed_total` | 进行中与已完成附件数（`scope="local"`） |
 | `jt808_media_files` / `jt808_media_file_bytes` | `0x0801` 落盘文件数量与总字节数 |
+| `jt808_uplink_delivered_total` / `failed_total` / `timeouts_total` / `dropped_total` / `rejected_total` / `in_flight` | 上行 sink 投递结果与在途量 |
+| `jt808_uplink_queue_depth{shard}` | 上行 sink 各分片队列深度 |
+| `jt808_uplink_oversized_total` / `jt808_media_type_rejected_total` / `jt808_storage_commit_failed_total` | 上行超限丢弃、非图片 `0x0801` 拒绝、落盘未确认提交 |
+| `jt808_terminal_reply_total{outcome}` | 终端应答处理结果（acked/failed/retry_scheduled/duplicate/late/unmatched/ignored） |
+| `jt808_media_node_active_channels` / `inbound_kbps` / `endpoints_used` / `endpoints_capacity{node}` | 媒体节点心跳上报的通道、码率与端点占用 |
+| `jt808_media_allocations_no_node_total` / `jt808_media_allocations_failed_total` | 媒体端点分配无可用节点与全部候选失败次数 |
 | `jt808_retention_deleted_total{category}` / `jt808_retention_failures_total{category}` | 定期清理累计删除行数与失败批次数 |
 | `jt808_retention_last_run_timestamp_seconds` / `last_run_duration_seconds` | 最近一次清理时间与耗时 |
 | `jt808_orphan_files_scanned_total` / `deleted_total` / `skipped_total` | 孤儿文件扫描计数 |
@@ -67,6 +91,8 @@ curl -fsS -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:9000/metrics
 - `jt808_downlink_offline_total` 快速增长；
 - `jt808_gateway_node_fenced_total` 持续增长（同一 `gatewayId` 多实例竞争）；
 - `jt808_clock_skew_alerts_total` 增长或 `jt808_clock_skew_ms` 绝对值持续超过 2000ms。
+
+多角色同时抓取时先按 `role` 聚合再告警（例如 `sum by (role) (jt808_sessions_connected)`），不要直接对 `media_streams` 之类跨角色同名指标做全局求和。
 
 ## 3. 保留期与清理
 

@@ -21,6 +21,7 @@
 #   SMOKE_TCP_PORT (8080)  server TCP / client target port
 #   SMOKE_UDP_PORT (8081)  server UDP port
 #   SMOKE_HTTP_PORT(8008)  server HTTP API port
+#   SMOKE_ADMIN_PORT(19000) admin /metrics port; 默认配置已开启管理面且 token 为空
 set -u
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -28,6 +29,7 @@ ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 TCP_PORT=${SMOKE_TCP_PORT:-8080}
 UDP_PORT=${SMOKE_UDP_PORT:-8081}
 HTTP_PORT=${SMOKE_HTTP_PORT:-8008}
+ADMIN_PORT=${SMOKE_ADMIN_PORT:-19000}
 KEEP_LOGS=0
 [ "${1:-}" = "--keep-logs" ] && KEEP_LOGS=1
 
@@ -45,9 +47,9 @@ port_in_use() { # port
   (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && { exec 3<&-; exec 3>&-; return 0; }
   return 1
 }
-for p in "$TCP_PORT" "$UDP_PORT" "$HTTP_PORT"; do
+for p in "$TCP_PORT" "$UDP_PORT" "$HTTP_PORT" "$ADMIN_PORT"; do
   if port_in_use "$p"; then
-    echo "smoke: port $p is already in use; set SMOKE_TCP_PORT/SMOKE_UDP_PORT/SMOKE_HTTP_PORT" >&2
+    echo "smoke: port $p is already in use; set SMOKE_TCP_PORT/SMOKE_UDP_PORT/SMOKE_HTTP_PORT/SMOKE_ADMIN_PORT" >&2
     exit 1
   fi
 done
@@ -59,6 +61,7 @@ sed -E \
   -e "s|^(    tcpPort: \")[0-9]+|\\1$TCP_PORT|" \
   -e "s|^(    udpPort: \")[0-9]+|\\1$UDP_PORT|" \
   -e "s|^(    httpPort: \")[0-9]+|\\1$HTTP_PORT|" \
+  -e "s|^(  addr: )\"127\\.0\\.0\\.1:9000\"|\\1\"127.0.0.1:$ADMIN_PORT\"|" \
   "$ROOT/conf/default.yaml" >"$WORK/server.yaml"
 sed -E "s|(remoteAddr: \"localhost:)[0-9]+|\\1$TCP_PORT|" \
   "$ROOT/client/configs/default.yaml" >"$WORK/client.yaml"

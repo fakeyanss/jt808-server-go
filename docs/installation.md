@@ -49,7 +49,7 @@ release 产物形态：每个平台一个压缩包（linux/darwin 为 `tar.gz`�
 | 业务 API | `:8008` | `server.port.httpPort` |
 | 苏标附件 TCP/UDP | `:7200` / `:7201/udp` | `alarmServer.port` / `udpPort` |
 | 1078 RTP | 未启用 | `mediaServer.port` / `tcpPort` |
-| 管理面 | 未启用 | `admin.enable` + `admin.addr` |
+| 管理面（含 `/metrics`） | `conf/default.yaml` 已开启（token 为空，免鉴权）；镜像内置配置未启用 | `admin.enable` + `admin.addr`；四个角色都能开启。生产必须配置 token，留空即整个管理面免鉴权 |
 | 探针 | 未启用 | `probes.addr` |
 
 启动横幅由 `server.banner.bannerPath` 指定，默认 `conf/banner.txt`；`server.banner.enable: false` 可关闭。
@@ -160,12 +160,12 @@ docker run --rm -e JT808_ROLE=signal \
 
 集群角色不是开箱即用：需要共享 MySQL、共享存储（`sharedVolume` 或对象存储）以及一致的内部 token，详见[集群角色部署](#6-集群角色部署)与 `conf/cluster/` 下的样例配置。
 
-| 角色 | 主要端口 | 探针示例 |
-|---|---|---|
-| `signal` | 8080/8081、8008、9101 | 9106 |
-| `control` | 8008、9000、9102 | 9108 |
-| `media` | 7300、7301 | 9107 |
-| `attachment` | 7400/7401、7402、7500、7501-7510 | 9109 |
+| 角色 | 主要端口 | 探针示例 | 管理面 / metrics |
+|---|---|---|---|
+| `signal` | 8080/8081、8008、9101 | 9106 | 9000（同机用 9006） |
+| `control` | 8008、9102 | 9108 | 9000 |
+| `media` | 7300、7301 | 9107 | 9000（同机用 9007） |
+| `attachment` | 7400/7401、7402、7500、7501-7510 | 9109 | 9000（同机用 9009） |
 
 角色容器如果修改了 `probes.addr`，需要同步设置 `JT808_PROBE_ADDR`，否则镜像内置健康检查仍会请求 `127.0.0.1:9105`：
 
@@ -290,12 +290,12 @@ docker compose -f deploy/cluster/docker-compose.yml ps
 
 角色端口与探针：
 
-| 服务 | 宿主机端口 | 容器内端口 | 探针 | 业务库 |
-|---|---|---|---|---|
-| `jt-signal` | `8080/tcp`、`8081/udp` | `8080/8081`、内部下行 `9101` | `9106` | 否 |
-| `jt-control` | `8008/tcp` | `8008`、内部上行 `9102` | `9108` | MySQL |
-| `jt-media` | `7300/tcp`、`7300/udp`、`7301/tcp` | `7300/7301` | `9107` | 否 |
-| `jt-attachment` | `7400/tcp`、`7401/udp`、`7500/tcp`、`7501-7510/tcp` | `7400/7401/7402`、FTP `7500/7501-7510` | `9109` | 否 |
+| 服务 | 宿主机端口 | 容器内端口 | 探针 | 管理面 / metrics | 业务库 |
+|---|---|---|---|---|---|
+| `jt-signal` | `8080/tcp`、`8081/udp`、`9006/tcp` | `8080/8081`、内部下行 `9101`、`9000` | `9106` | `9006` | 否 |
+| `jt-control` | `8008/tcp`、`9000/tcp` | `8008`、内部上行 `9102`、`9000` | `9108` | `9000` | MySQL |
+| `jt-media` | `7300/tcp`、`7300/udp`、`7301/tcp`、`9007/tcp` | `7300/7301`、`9000` | `9107` | `9007` | 否 |
+| `jt-attachment` | `7400/tcp`、`7401/udp`、`7500/tcp`、`7501-7510/tcp`、`9009/tcp` | `7400/7401/7402`、FTP `7500/7501-7510`、`9000` | `9109` | `9009` | 否 |
 | `mysql` | 不发布 | `3306` | `mysqladmin ping` | - |
 
 验证节点注册与迁移：
@@ -422,7 +422,7 @@ Docker Desktop（macOS/Windows）默认解析 `host.docker.internal`；Linux 需
 |---|---|---|
 | 808 主连接 TCP/UDP | 8080 / 8081 | signal，`server.port.*` |
 | 业务 HTTP API | 8008 | control，`server.port.httpPort` |
-| admin | 9000 | control，`admin.addr` |
+| 管理面 / metrics | 9000 | 四个角色都可开启，`admin.addr`；同机部署错开端口，compose 映射宿主机 9000/9006/9007/9009 |
 | gateway 下行契约 | 9101 | signal，`cluster.gateway.addr` |
 | control 上行入口 | 9102 | control，`cluster.control.addr` |
 | 1078 媒体 TCP/UDP | 7300 | media，`mediaServer.port` |
@@ -442,8 +442,19 @@ Docker Desktop（macOS/Windows）默认解析 `host.docker.internal`；Linux 需
 curl -s http://<node>:9106/healthz
 curl -s http://<node>:9106/readyz
 
-# control 管理面
+# 管理面 /metrics：四个角色各抓一份；compose 映射的宿主机端口为 9000/9006/9007/9009
+# admin.token 非空时带 Authorization；token 为空时直接 curl，不需要该请求头
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://<signal>:9006/metrics
 curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://<control>:9000/metrics
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://<media>:9007/metrics
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://<attachment>:9009/metrics
+
+# token 为空（管理面免鉴权）时：
+curl -s http://<control>:9000/metrics
+
+# 容器网络内直接用容器 9000 端口（不经过宿主机映射）
+docker compose -f deploy/cluster/docker-compose.yml exec jt-signal \
+  curl -fsS -H "Authorization: Bearer admin-token" http://127.0.0.1:9000/metrics | head
 
 # 发起实时播放（control）
 curl -s -X POST http://<control>:8008/api/device/<phone>/playback \

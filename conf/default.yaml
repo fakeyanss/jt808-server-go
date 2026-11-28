@@ -82,16 +82,18 @@ mediaServer:
 mediaUpload:
   dir: "./data/media-uploads"
 
-# 独立管理面 HTTP 监听。enable 缺省 false，不启动管理端口，
-# 终端接入端口、既有 HTTP API 与苏标/媒体服务行为完全不变。
-# 开启后必须配置非空 token；所有管理接口要求 Authorization: Bearer <token>。
-# 会话运维只作用于当前进程实例，多实例部署时不具备跨节点语义。
+# 独立管理面 HTTP 监听。四个角色都通过它暴露 /metrics。
+# enable 缺省 false：不启动管理端口时终端接入与既有 API 行为完全不变。
+# 开启后 token 可为空：空表示整个管理面免鉴权（启动时打 WARN），生产建议配置。
+# 非空时所有管理接口要求 Authorization: Bearer <token>。
+# /healthz、/readyz、/metrics 所有角色可用；会话运维与历史查询只在 control（含 standalone）注册。
 admin:
-  enable: false
+  enable: true
   addr: "127.0.0.1:9000"
   token: ""
   # 令牌桶限流：ratePerSecond 为每秒补充令牌数，burst 为桶容量。
   # keyBy 可选 credential（按凭据，单 token 时等价全局）或 source（按来源 IP）。
+  # token 为空时没有凭据，credential 模式自动回落为按来源 IP 限流。
   rateLimit:
     ratePerSecond: 10
     burst: 20
