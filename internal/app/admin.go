@@ -13,6 +13,7 @@ import (
 	"github.com/fakeyanss/jt808-server-go/internal/config"
 	"github.com/fakeyanss/jt808-server-go/internal/control"
 	"github.com/fakeyanss/jt808-server-go/internal/observability"
+	"github.com/fakeyanss/jt808-server-go/internal/repository/database"
 	"github.com/fakeyanss/jt808-server-go/pkg/routines"
 )
 
@@ -140,10 +141,16 @@ func (d *deps) buildProbes() {
 	probes := &observability.Provider{
 		Metrics: metrics,
 		Checks:  checks,
+		Role:    d.observabilityRole(),
+		Groups:  d.metricGroups(),
 		Collect: func(ctx context.Context) observability.Snapshot {
-			snapshot := observability.Snapshot{ConnectedSessions: processorDeps.Runtime.Conn.Count(ctx)}
-			for _, binding := range processorDeps.Runtime.Conn.ListBindings(ctx) {
-				snapshot.AckPending += binding.Session.PendingCount()
+			snapshot := observability.Snapshot{}
+			// 会话水位只存在于网关进程；其它角色注册表为空，不采集也不输出。
+			if hasGateway {
+				snapshot.ConnectedSessions = processorDeps.Runtime.Conn.Count(ctx)
+				for _, binding := range processorDeps.Runtime.Conn.ListBindings(ctx) {
+					snapshot.AckPending += binding.Session.PendingCount()
+				}
 			}
 			if outbox != nil && outbox.Enabled() {
 				pending, expired, err := outbox.Stats(ctx)
@@ -221,7 +228,8 @@ func (d *deps) buildProbes() {
 	d.probes = probes
 }
 
-// startAdmin 启动管理面。
+// startAdmin 启动管理面：四个角色都提供 /healthz、/readyz 与 /metrics，
+// 会话与历史查询只在 control（含 standalone）注册。
 func (d *deps) startAdmin() {
 	hasControl := d.hasControl
 	adminEnabled := d.adminEnabled
@@ -231,23 +239,152 @@ func (d *deps) startAdmin() {
 	probes := d.probes
 
 	var adminServ *adminapi.Server
-	if hasControl && adminEnabled {
-		adminServ = adminapi.NewServer(adminOptions, adminapi.Dependencies{
+	if adminEnabled {
+		deps := adminapi.Dependencies{
 			Conn:      processorDeps.Runtime.Conn,
 			Heartbeat: processorDeps.Runtime.Heartbeat,
-			Devices:   storeSet.Devices,
-			Locations: storeSet.Locations,
-			Alarms:    storeSet.Alarms,
 			Probes:    probes,
-		})
+			Role:      probes.Role,
+			Ops:       hasControl,
+		}
+		// 业务库只在 control 存在；会话与历史路由由 adminapi 按 Ops 决定是否注册。
+		if hasControl && storeSet != nil {
+			deps.Devices = storeSet.Devices
+			deps.Locations = storeSet.Locations
+			deps.Alarms = storeSet.Alarms
+		}
+		adminServ = adminapi.NewServer(adminOptions, deps)
 		if err := adminServ.Listen(adminOptions.Addr); err != nil {
 			log.Error().Err(err).Str("addr", adminOptions.Addr).Msg("Fail to listen admin API addr")
 			os.Exit(1)
 		}
 		routines.GoSafe(func() { _ = adminServ.Start() })
+		log.Info().
+			Str("addr", adminOptions.Addr).
+			Str("role", string(probes.Role)).
+			Bool("ops_routes", hasControl).
+			Msg("Admin API enabled: /healthz, /readyz and /metrics are served")
+	} else {
+		log.Info().Str("role", string(probes.Role)).Msg("Admin API disabled (admin.enable=false); /metrics is not exposed")
 	}
 
 	d.adminServ = adminServ
+}
+
+// observabilityRole 返回当前进程的指标角色标签。
+func (d *deps) observabilityRole() observability.Role {
+	if d.standalone {
+		return observability.RoleStandalone
+	}
+	roles := d.settings.options.Roles.List()
+	switch len(roles) {
+	case 0:
+		return observability.RoleUnknown
+	case 1:
+		return observability.Role(roles[0])
+	default:
+		return observability.RoleMixed
+	}
+}
+
+// metricGroups 按进程真实承担的职责选择指标组，避免输出恒为 0 的序列。
+func (d *deps) metricGroups() []observability.Group {
+	groups := make([]observability.Group, 0, 16)
+	seen := map[observability.Group]bool{}
+	add := func(items ...observability.Group) {
+		for _, item := range items {
+			if !seen[item] {
+				seen[item] = true
+				groups = append(groups, item)
+			}
+		}
+	}
+	retentionPolicy := d.cfg.RetentionPolicy()
+	sqlBackend := d.storeSet != nil &&
+		d.storeSet.Backend != database.BackendMemory
+	retentionReady := d.storeSet != nil && d.storeSet.Retention != nil
+
+	if d.standalone {
+		add(observability.GroupSessions)
+		if d.outbox != nil && d.outbox.Enabled() {
+			add(observability.GroupOutbox)
+		}
+		if sqlBackend {
+			add(observability.GroupClockSkew)
+		}
+		if d.storeSet != nil {
+			add(observability.GroupMediaFiles, observability.GroupUplinkEvents)
+		}
+		if d.mediaServ != nil {
+			add(observability.GroupMediaStreams)
+		}
+		if d.alarmServ != nil {
+			add(observability.GroupAttachments)
+		}
+		if retentionReady {
+			if retentionPolicy.Cleanup.Enabled {
+				add(observability.GroupRetention)
+			}
+			if retentionPolicy.OrphanFiles.Enabled && d.mediaUploadStore != nil {
+				add(observability.GroupOrphan)
+			}
+		}
+		return groups
+	}
+
+	if d.hasGateway {
+		add(observability.GroupSessions)
+		if d.uplinkSink != nil {
+			add(observability.GroupUplinkSink)
+		}
+	}
+	if d.hasControl {
+		if d.storeSet != nil {
+			add(observability.GroupMediaFiles, observability.GroupUplinkEvents)
+		}
+		if sqlBackend {
+			add(observability.GroupClockSkew)
+		}
+		if d.storeSet != nil && d.storeSet.GatewayNodes != nil {
+			add(observability.GroupGatewayNodes)
+		}
+		if d.outbox != nil && d.outbox.Enabled() {
+			add(observability.GroupOutbox, observability.GroupTerminalReply)
+		}
+		if d.uplinkServer != nil {
+			add(observability.GroupFencing)
+		}
+		if d.settings.options.Gateway.Routing == config.GatewayRoutingDirectory {
+			add(observability.GroupDownlinkDirectory)
+		}
+		if d.remoteMedia != nil {
+			add(observability.GroupMediaStreams, observability.GroupMediaAllocations)
+		}
+		if d.storeSet != nil && d.storeSet.MediaNodes != nil {
+			add(observability.GroupMediaNodes)
+		}
+		if d.ftpTasks != nil {
+			add(observability.GroupFTP1078)
+		}
+		if retentionReady {
+			if retentionPolicy.Cleanup.Enabled {
+				add(observability.GroupRetention)
+			}
+			if retentionPolicy.OrphanFiles.Enabled && d.mediaUploadStore != nil {
+				add(observability.GroupOrphan)
+			}
+		}
+	}
+	if d.hasMedia && d.mediaServ != nil {
+		add(observability.GroupMediaStreams)
+	}
+	if d.hasAttachment && d.alarmServ != nil {
+		add(observability.GroupAttachments)
+		if d.alarmOptions.AutoUpload && !d.hasControl {
+			add(observability.GroupAttachmentTrigger)
+		}
+	}
+	return groups
 }
 
 // startProbes 启动存活/就绪探针。

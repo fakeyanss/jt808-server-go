@@ -60,7 +60,7 @@ func TestListAlarmsFiltersByPhoneAndTimeRange(t *testing.T) {
 	for serial := uint16(1); serial <= 3; serial++ {
 		require.NoError(t, alarms.Record(ctx, "18800000001", serial, 1, 0, 0, "261028204500"))
 	}
-	server := NewServer(testOptions("secret", 100, 200), Dependencies{Alarms: alarms})
+	server := NewServer(testOptions("secret", 100, 200), Dependencies{Alarms: alarms, Ops: true})
 
 	from := time.Now().Add(-time.Hour)
 	to := time.Now().Add(time.Hour)
@@ -87,7 +87,7 @@ func TestListLocationsUsesRepositoryQuery(t *testing.T) {
 		}},
 		total: 3,
 	}
-	server := NewServer(testOptions("secret", 100, 200), Dependencies{Locations: stub})
+	server := NewServer(testOptions("secret", 100, 200), Dependencies{Locations: stub, Ops: true})
 
 	recorder := doRequest(t, server.Handler(), http.MethodGet,
 		historyURL("/locations", "18800000001", from, to, 2, 2), "secret")
@@ -112,6 +112,7 @@ func TestHistoryRequiresPhoneAndTimeRange(t *testing.T) {
 	server := NewServer(testOptions("secret", 100, 200), Dependencies{
 		Locations: &stubLocationRepository{},
 		Alarms:    memory.NewAlarmRepository(repository.AlarmRetention{}),
+		Ops:       true,
 	})
 	from := time.Now().Add(-time.Hour)
 	to := time.Now()
@@ -132,7 +133,7 @@ func TestHistoryRequiresPhoneAndTimeRange(t *testing.T) {
 }
 
 func TestListLocationsUnavailableWithoutSQLBackend(t *testing.T) {
-	server := NewServer(testOptions("secret", 100, 200), Dependencies{})
+	server := NewServer(testOptions("secret", 100, 200), Dependencies{Ops: true})
 	from := time.Now().Add(-time.Hour)
 	to := time.Now()
 	recorder := doRequest(t, server.Handler(), http.MethodGet,

@@ -12,6 +12,7 @@ import (
 
 	"github.com/fakeyanss/jt808-server-go/internal/config"
 	"github.com/fakeyanss/jt808-server-go/internal/observability"
+	"github.com/fakeyanss/jt808-server-go/internal/runtime"
 )
 
 func testOptions(token string, rate float64, burst int) config.AdminOptions {
@@ -117,7 +118,12 @@ func TestAdminReadyzDefaultsToReady(t *testing.T) {
 }
 
 func TestAdminMetricsRequiresToken(t *testing.T) {
-	serv := NewServer(testOptions("secret", 10, 20), Dependencies{})
+	serv := NewServer(testOptions("secret", 10, 20), Dependencies{
+		Probes: &observability.Provider{
+			Role:   observability.RoleGateway,
+			Groups: []observability.Group{observability.GroupSessions},
+		},
+	})
 
 	recorder := doRequest(t, serv.Handler(), http.MethodGet, "/metrics", "")
 	require.Equal(t, http.StatusUnauthorized, recorder.Code)
@@ -125,6 +131,26 @@ func TestAdminMetricsRequiresToken(t *testing.T) {
 	recorder = doRequest(t, serv.Handler(), http.MethodGet, "/metrics", "secret")
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.Equal(t, "text/plain; version=0.0.4; charset=utf-8", recorder.Header().Get("Content-Type"))
-	require.Contains(t, recorder.Body.String(), "jt808_sessions_connected 0")
-	require.Contains(t, recorder.Body.String(), "jt808_attachments_completed_total 0")
+	require.Contains(t, recorder.Body.String(), `jt808_sessions_connected{role="gateway"} 0`)
+	require.NotContains(t, recorder.Body.String(), "jt808_attachments_completed_total")
+	require.NotContains(t, recorder.Body.String(), "jt808_outbox_pending")
+}
+
+// 会话与历史接口只在 control 角色注册；其它角色只保留探针与指标。
+func TestAdminOpsRoutesOnlyForControlRole(t *testing.T) {
+	gateway := NewServer(testOptions("secret", 100, 200), Dependencies{
+		Role: observability.RoleGateway,
+	})
+	recorder := doRequest(t, gateway.Handler(), http.MethodGet, "/sessions", "secret")
+	require.Equal(t, http.StatusNotFound, recorder.Code)
+	recorder = doRequest(t, gateway.Handler(), http.MethodGet, "/metrics", "secret")
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	control := NewServer(testOptions("secret", 100, 200), Dependencies{
+		Conn: runtime.NewConnectionRegistry(),
+		Role: observability.RoleControl,
+		Ops:  true,
+	})
+	recorder = doRequest(t, control.Handler(), http.MethodGet, "/sessions", "secret")
+	require.Equal(t, http.StatusOK, recorder.Code)
 }

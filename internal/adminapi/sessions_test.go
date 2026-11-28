@@ -37,6 +37,7 @@ func newSessionFixture(t *testing.T) *sessionFixture {
 		Conn:      fixture.registry,
 		Heartbeat: fixture.heartbeat,
 		Devices:   fixture.devices,
+		Ops:       true,
 	})
 	t.Cleanup(func() {
 		for _, peer := range fixture.peers {

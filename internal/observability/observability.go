@@ -14,11 +14,51 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/fakeyanss/jt808-server-go/internal/repository"
+)
+
+// Role 是进程承担的运行角色：写入指标时作为 role 标签，并用于选择指标组。
+type Role string
+
+const (
+	RoleUnknown    Role = "unknown"
+	RoleStandalone Role = "standalone"
+	RoleGateway    Role = "gateway"
+	RoleControl    Role = "control"
+	RoleMedia      Role = "media"
+	RoleAttachment Role = "attachment"
+	// RoleMixed 表示单进程承担多个集群角色（standalone 之外的组合部署）。
+	RoleMixed Role = "mixed"
+)
+
+// Group 是可独立开关的指标组。
+// 只登记进程真实承担职责的组，避免在其它角色上输出恒为 0 的序列。
+type Group string
+
+const (
+	GroupSessions          Group = "sessions"
+	GroupUplinkSink        Group = "uplink_sink"
+	GroupOutbox            Group = "outbox"
+	GroupTerminalReply     Group = "terminal_reply"
+	GroupGatewayNodes      Group = "gateway_nodes"
+	GroupDownlinkDirectory Group = "downlink_directory"
+	GroupFencing           Group = "fencing"
+	GroupClockSkew         Group = "clock_skew"
+	GroupMediaFiles        Group = "media_files"
+	GroupMediaAllocations  Group = "media_allocations"
+	GroupFTP1078           Group = "ftp1078"
+	GroupRetention         Group = "retention"
+	GroupOrphan            Group = "orphan"
+	GroupMediaStreams      Group = "media_streams"
+	GroupAttachments       Group = "attachments"
+	GroupAttachmentTrigger Group = "attachment_trigger"
+	GroupUplinkEvents      Group = "uplink_events"
+	GroupMediaNodes        Group = "media_nodes"
 )
 
 // DefaultExpiredOutboxThreshold 是就绪检查允许的过期 pending 命令上限。
@@ -493,6 +533,10 @@ func (m *Metrics) RetentionSnapshot() RetentionSnapshot {
 
 // Snapshot 是一次指标采集的结果。
 type Snapshot struct {
+	// Role 与 Groups 决定 exposition 中的 role 标签与输出的指标组。
+	Role   Role
+	Groups []Group
+
 	ConnectedSessions    int
 	AckPending           int
 	OutboxPending        int
@@ -606,6 +650,10 @@ type Provider struct {
 	Metrics *Metrics
 	Checks  []Check
 	Collect func(context.Context) Snapshot
+	// Role 是进程角色，写入指标的 role 标签。
+	Role Role
+	// Groups 是本次进程要输出的指标组；为空时输出全部（仅建议测试使用）。
+	Groups []Group
 }
 
 // Ready 依次执行就绪检查；单条检查失败不阻断其余检查，便于一次性定位问题。
@@ -639,6 +687,8 @@ func (p *Provider) Snapshot(ctx context.Context) Snapshot {
 	if p.Collect != nil {
 		snapshot = p.Collect(ctx)
 	}
+	snapshot.Role = p.Role
+	snapshot.Groups = p.Groups
 	snapshot.AckTimeouts = p.Metrics.AckTimeouts()
 	snapshot.Retention = p.Metrics.RetentionSnapshot()
 	snapshot.Orphan = p.Metrics.OrphanSnapshot()
@@ -655,72 +705,126 @@ func (p *Provider) Snapshot(ctx context.Context) Snapshot {
 	return snapshot
 }
 
-// WritePrometheus 以 Prometheus 文本 exposition 格式输出指标。
-func WritePrometheus(w io.Writer, snapshot Snapshot) error {
-	lines := []struct {
-		name  string
-		help  string
-		kind  string
-		value string
-	}{
-		{"jt808_sessions_connected", "Current terminal sessions holding a live connection.", "gauge", fmt.Sprint(snapshot.ConnectedSessions)},
-		{"jt808_ack_pending", "Downlink messages waiting for a terminal acknowledgement.", "gauge", fmt.Sprint(snapshot.AckPending)},
-		{"jt808_ack_timeouts_total", "Downlink messages whose acknowledgement retransmissions were exhausted.", "counter", fmt.Sprint(snapshot.AckTimeouts)},
-		{"jt808_outbox_pending", "Commands still pending in the downlink outbox.", "gauge", fmt.Sprint(snapshot.OutboxPending)},
-		{"jt808_outbox_expired", "Pending outbox commands past their expiry time.", "gauge", fmt.Sprint(snapshot.OutboxExpired)},
-		{"jt808_media_streams", "Active 1078 media streams.", "gauge", fmt.Sprint(snapshot.MediaStreams)},
-		{"jt808_attachments_active", "Attachment files currently being assembled.", "gauge", fmt.Sprint(snapshot.AttachmentsActive)},
-		{"jt808_attachments_completed_total", "Attachment files completed since process start.", "counter", fmt.Sprint(snapshot.AttachmentsCompleted)},
-		{"jt808_media_files", "Media files persisted from 0x0801 uploads.", "gauge", fmt.Sprint(snapshot.MediaFiles)},
-		{"jt808_media_file_bytes", "Total bytes occupied by persisted 0x0801 media files.", "gauge", fmt.Sprint(snapshot.MediaFileBytes)},
-		{"jt808_uplink_delivered_total", "Uplink events accepted by the configured sink.", "counter", fmt.Sprint(snapshot.Uplink.Delivered)},
-		{"jt808_uplink_failed_total", "Uplink events whose sink delivery failed.", "counter", fmt.Sprint(snapshot.Uplink.Failed)},
-		{"jt808_uplink_timeouts_total", "Uplink events whose sink delivery timed out.", "counter", fmt.Sprint(snapshot.Uplink.Timeouts)},
-		{"jt808_uplink_dropped_total", "Uplink events dropped by the sink queue.", "counter", fmt.Sprint(snapshot.Uplink.Dropped)},
-		{"jt808_uplink_rejected_total", "Confirm-before-ack events rejected due to in-flight limits.", "counter", fmt.Sprint(snapshot.Uplink.Rejected)},
-		{"jt808_uplink_in_flight", "Confirm-before-ack uplink deliveries in flight.", "gauge", fmt.Sprint(snapshot.Uplink.InFlight)},
-		{"jt808_uplink_oversized_total", "Uplink events dropped because the message body exceeded maxBodyBytes.", "counter", fmt.Sprint(snapshot.UplinkEvent.Oversized)},
-		{"jt808_media_type_rejected_total", "0x0801 uploads rejected because the media type is not an image.", "counter", fmt.Sprint(snapshot.UplinkEvent.MediaTypeRejected)},
-		{"jt808_storage_commit_failed_total", "Media files written but not confirmed as committed.", "counter", fmt.Sprint(snapshot.UplinkEvent.StorageCommitFailed)},
-		{"jt808_attachment_trigger_skipped_total", "0x9208 automatic upload triggers skipped because gateway and control are in separate processes.", "counter", fmt.Sprint(snapshot.AutoUploadSkipped)},
-		{"jt808_gateway_nodes_online", "Gateway nodes currently online and not expired.", "gauge", fmt.Sprint(snapshot.GatewayNodes.Online)},
-		{"jt808_gateway_nodes_offline", "Gateway nodes explicitly deregistered.", "gauge", fmt.Sprint(snapshot.GatewayNodes.Offline)},
-		{"jt808_gateway_nodes_expired", "Gateway nodes still marked online but past their expiry time.", "gauge", fmt.Sprint(snapshot.GatewayNodes.Expired)},
-		{"jt808_downlink_directory_hit_total", "Downlink requests resolved to a live gateway via the session directory.", "counter", fmt.Sprint(snapshot.ClusterEvents.DownlinkDirectoryHits)},
-		{"jt808_downlink_offline_total", "Downlink requests returned offline because no live gateway owns the session.", "counter", fmt.Sprint(snapshot.ClusterEvents.DownlinkOffline)},
-		{"jt808_uplink_fenced_total", "Uplink events dropped because their generation is behind the session directory.", "counter", fmt.Sprint(snapshot.ClusterEvents.UplinkFenced)},
-		{"jt808_gateway_node_fenced_total", "Gateway node heartbeats rejected because the instance was superseded.", "counter", fmt.Sprint(snapshot.ClusterEvents.GatewayNodeFenced)},
-		{"jt808_clock_skew_ms", "Observed skew between the process clock and the database clock in milliseconds; observation only.", "gauge", fmt.Sprint(snapshot.ClockSkew.SkewMillis)},
-		{"jt808_clock_skew_alerts_total", "Clock skew probe runs whose absolute skew exceeded the alert threshold.", "counter", fmt.Sprint(snapshot.ClockSkew.Alerts)},
-		{"jt808_ftp1078_done_anomaly_total", "1078 FTP uploads whose .done manifest exists but segments are not contiguous.", "counter", fmt.Sprint(snapshot.FTP1078.DoneAnomaly)},
-		{"jt808_ftp1078_control_push_failed_total", "0x9207 control pushes to attachment nodes that failed after retries.", "counter", fmt.Sprint(snapshot.FTP1078.ControlPushFailed)},
-		{"jt808_media_allocations_no_node_total", "Media endpoint requests rejected because no media node had capacity.", "counter", fmt.Sprint(snapshot.MediaAllocations.NoNode)},
-		{"jt808_media_allocations_failed_total", "Media endpoint requests where every candidate node failed to create a session.", "counter", fmt.Sprint(snapshot.MediaAllocations.Failed)},
+// hasGroup 判断快照是否登记了给定指标组；未登记任何组时输出全部，便于单测与诊断。
+func (s Snapshot) hasGroup(group Group) bool {
+	if len(s.Groups) == 0 {
+		return true
 	}
-	for _, line := range lines {
-		if _, err := fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s %s\n%s %s\n",
-			line.name, line.help, line.name, line.kind, line.name, line.value); err != nil {
+	for _, registered := range s.Groups {
+		if registered == group {
+			return true
+		}
+	}
+	return false
+}
+
+// writeSample 生成一条带 role 与附加标签的样本行。
+func writeSample(name string, role Role, value string, extra ...string) string {
+	labels := make([]string, 0, len(extra)+1)
+	labels = append(labels, fmt.Sprintf("role=%q", string(role)))
+	labels = append(labels, extra...)
+	return name + "{" + strings.Join(labels, ",") + "} " + value
+}
+
+// mediaStreamScope 区分本地媒体与远程聚合：control 汇总远端节点，其余角色看本进程。
+func mediaStreamScope(role Role) string {
+	if role == RoleControl {
+		return "remote"
+	}
+	return "local"
+}
+
+// WritePrometheus 以 Prometheus 文本 exposition 格式输出指标。
+// 只输出 Snapshot.Groups 登记的指标组；所有序列都带 role 标签。
+func WritePrometheus(w io.Writer, snapshot Snapshot) error {
+	role := snapshot.Role
+	if role == "" {
+		role = RoleUnknown
+	}
+	snapshot.Role = role
+
+	mediaScope := fmt.Sprintf("scope=%q", mediaStreamScope(role))
+	fixed := []struct {
+		group  Group
+		name   string
+		help   string
+		kind   string
+		value  any
+		labels []string
+	}{
+		{GroupSessions, "jt808_sessions_connected", "Current terminal sessions holding a live connection.", "gauge", snapshot.ConnectedSessions, nil},
+		{GroupSessions, "jt808_ack_pending", "Downlink messages waiting for a terminal acknowledgement.", "gauge", snapshot.AckPending, nil},
+		{GroupSessions, "jt808_ack_timeouts_total", "Downlink messages whose acknowledgement retransmissions were exhausted.", "counter", snapshot.AckTimeouts, nil},
+		{GroupOutbox, "jt808_outbox_pending", "Commands still pending in the downlink outbox.", "gauge", snapshot.OutboxPending, nil},
+		{GroupOutbox, "jt808_outbox_expired", "Pending outbox commands past their expiry time.", "gauge", snapshot.OutboxExpired, nil},
+		{GroupMediaStreams, "jt808_media_streams", "Active 1078 media streams.", "gauge", snapshot.MediaStreams, []string{mediaScope}},
+		{GroupAttachments, "jt808_attachments_active", "Attachment files currently being assembled.", "gauge", snapshot.AttachmentsActive, []string{`scope="local"`}},
+		{GroupAttachments, "jt808_attachments_completed_total", "Attachment files completed since process start.", "counter", snapshot.AttachmentsCompleted, []string{`scope="local"`}},
+		{GroupMediaFiles, "jt808_media_files", "Media files persisted from 0x0801 uploads.", "gauge", snapshot.MediaFiles, nil},
+		{GroupMediaFiles, "jt808_media_file_bytes", "Total bytes occupied by persisted 0x0801 media files.", "gauge", snapshot.MediaFileBytes, nil},
+		{GroupUplinkSink, "jt808_uplink_delivered_total", "Uplink events accepted by the configured sink.", "counter", snapshot.Uplink.Delivered, nil},
+		{GroupUplinkSink, "jt808_uplink_failed_total", "Uplink events whose sink delivery failed.", "counter", snapshot.Uplink.Failed, nil},
+		{GroupUplinkSink, "jt808_uplink_timeouts_total", "Uplink events whose sink delivery timed out.", "counter", snapshot.Uplink.Timeouts, nil},
+		{GroupUplinkSink, "jt808_uplink_dropped_total", "Uplink events dropped by the sink queue.", "counter", snapshot.Uplink.Dropped, nil},
+		{GroupUplinkSink, "jt808_uplink_rejected_total", "Confirm-before-ack events rejected due to in-flight limits.", "counter", snapshot.Uplink.Rejected, nil},
+		{GroupUplinkSink, "jt808_uplink_in_flight", "Confirm-before-ack uplink deliveries in flight.", "gauge", snapshot.Uplink.InFlight, nil},
+		{GroupUplinkSink, "jt808_uplink_oversized_total", "Uplink events dropped because the message body exceeded maxBodyBytes.", "counter", snapshot.UplinkEvent.Oversized, nil},
+		{GroupUplinkEvents, "jt808_media_type_rejected_total", "0x0801 uploads rejected because the media type is not an image.", "counter", snapshot.UplinkEvent.MediaTypeRejected, nil},
+		{GroupUplinkEvents, "jt808_storage_commit_failed_total", "Media files written but not confirmed as committed.", "counter", snapshot.UplinkEvent.StorageCommitFailed, nil},
+		{GroupAttachmentTrigger, "jt808_attachment_trigger_skipped_total", "0x9208 automatic upload triggers skipped because gateway and control are in separate processes.", "counter", snapshot.AutoUploadSkipped, nil},
+		{GroupGatewayNodes, "jt808_gateway_nodes_online", "Gateway nodes currently online and not expired.", "gauge", snapshot.GatewayNodes.Online, nil},
+		{GroupGatewayNodes, "jt808_gateway_nodes_offline", "Gateway nodes explicitly deregistered.", "gauge", snapshot.GatewayNodes.Offline, nil},
+		{GroupGatewayNodes, "jt808_gateway_nodes_expired", "Gateway nodes still marked online but past their expiry time.", "gauge", snapshot.GatewayNodes.Expired, nil},
+		{GroupDownlinkDirectory, "jt808_downlink_directory_hit_total", "Downlink requests resolved to a live gateway via the session directory.", "counter", snapshot.ClusterEvents.DownlinkDirectoryHits, nil},
+		{GroupDownlinkDirectory, "jt808_downlink_offline_total", "Downlink requests returned offline because no live gateway owns the session.", "counter", snapshot.ClusterEvents.DownlinkOffline, nil},
+		{GroupFencing, "jt808_uplink_fenced_total", "Uplink events dropped because their generation is behind the session directory.", "counter", snapshot.ClusterEvents.UplinkFenced, nil},
+		{GroupFencing, "jt808_gateway_node_fenced_total", "Gateway node heartbeats rejected because the instance was superseded.", "counter", snapshot.ClusterEvents.GatewayNodeFenced, nil},
+		{GroupClockSkew, "jt808_clock_skew_ms", "Observed skew between the process clock and the database clock in milliseconds; observation only.", "gauge", snapshot.ClockSkew.SkewMillis, nil},
+		{GroupClockSkew, "jt808_clock_skew_alerts_total", "Clock skew probe runs whose absolute skew exceeded the alert threshold.", "counter", snapshot.ClockSkew.Alerts, nil},
+		{GroupFTP1078, "jt808_ftp1078_done_anomaly_total", "1078 FTP uploads whose .done manifest exists but segments are not contiguous.", "counter", snapshot.FTP1078.DoneAnomaly, nil},
+		{GroupFTP1078, "jt808_ftp1078_control_push_failed_total", "0x9207 control pushes to attachment nodes that failed after retries.", "counter", snapshot.FTP1078.ControlPushFailed, nil},
+		{GroupMediaAllocations, "jt808_media_allocations_no_node_total", "Media endpoint requests rejected because no media node had capacity.", "counter", snapshot.MediaAllocations.NoNode, nil},
+		{GroupMediaAllocations, "jt808_media_allocations_failed_total", "Media endpoint requests where every candidate node failed to create a session.", "counter", snapshot.MediaAllocations.Failed, nil},
+	}
+	for _, line := range fixed {
+		if !snapshot.hasGroup(line.group) {
+			continue
+		}
+		if _, err := fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s %s\n%s\n",
+			line.name, line.help, line.name, line.kind,
+			writeSample(line.name, role, fmt.Sprint(line.value), line.labels...)); err != nil {
 			return err
 		}
 	}
-	if err := writeUplinkQueuePrometheus(w, snapshot.Uplink.ShardQueues); err != nil {
-		return err
+	if snapshot.hasGroup(GroupUplinkSink) {
+		if err := writeUplinkQueuePrometheus(w, role, snapshot.Uplink.ShardQueues); err != nil {
+			return err
+		}
 	}
-	if err := writeRetentionPrometheus(w, snapshot.Retention); err != nil {
-		return err
+	if snapshot.hasGroup(GroupRetention) {
+		if err := writeRetentionPrometheus(w, role, snapshot.Retention); err != nil {
+			return err
+		}
 	}
-	if err := writeTerminalReplyPrometheus(w, snapshot.TerminalReply); err != nil {
-		return err
+	if snapshot.hasGroup(GroupTerminalReply) {
+		if err := writeTerminalReplyPrometheus(w, role, snapshot.TerminalReply); err != nil {
+			return err
+		}
 	}
-	if err := writeMediaNodePrometheus(w, snapshot.MediaNodes); err != nil {
-		return err
+	if snapshot.hasGroup(GroupMediaNodes) {
+		if err := writeMediaNodePrometheus(w, role, snapshot.MediaNodes); err != nil {
+			return err
+		}
 	}
-	return writeOrphanPrometheus(w, snapshot.Orphan)
+	if snapshot.hasGroup(GroupOrphan) {
+		return writeOrphanPrometheus(w, role, snapshot.Orphan)
+	}
+	return nil
 }
 
 // writeMediaNodePrometheus 输出每个媒体节点的负载与端点占用。
 // 单值聚合无法反映分配策略看到的拓扑，因此按节点打标签。
-func writeMediaNodePrometheus(w io.Writer, nodes []MediaNodeSnapshot) error {
+func writeMediaNodePrometheus(w io.Writer, role Role, nodes []MediaNodeSnapshot) error {
 	if len(nodes) == 0 {
 		return nil
 	}
@@ -739,7 +843,8 @@ func writeMediaNodePrometheus(w io.Writer, nodes []MediaNodeSnapshot) error {
 			return err
 		}
 		for _, node := range nodes {
-			if _, err := fmt.Fprintf(w, "%s{node=%q} %d\n", metric.name, node.NodeID, metric.value(node)); err != nil {
+			if _, err := fmt.Fprintf(w, "%s\n",
+				writeSample(metric.name, role, fmt.Sprint(metric.value(node)), fmt.Sprintf("node=%q", node.NodeID))); err != nil {
 				return err
 			}
 		}
@@ -749,7 +854,7 @@ func writeMediaNodePrometheus(w io.Writer, nodes []MediaNodeSnapshot) error {
 
 // writeUplinkQueuePrometheus 输出每个 phone 分片的队列深度。
 // 出口按 phone 哈希分片，单一 queue_depth 无法反映实际拓扑，因此按分片打标签。
-func writeUplinkQueuePrometheus(w io.Writer, depths []int) error {
+func writeUplinkQueuePrometheus(w io.Writer, role Role, depths []int) error {
 	if len(depths) == 0 {
 		return nil
 	}
@@ -759,7 +864,8 @@ func writeUplinkQueuePrometheus(w io.Writer, depths []int) error {
 		return err
 	}
 	for shard, depth := range depths {
-		if _, err := fmt.Fprintf(w, "jt808_uplink_queue_depth{shard=\"%d\"} %d\n", shard, depth); err != nil {
+		if _, err := fmt.Fprintf(w, "%s\n",
+			writeSample("jt808_uplink_queue_depth", role, strconv.Itoa(depth), fmt.Sprintf("shard=%q", strconv.Itoa(shard)))); err != nil {
 			return err
 		}
 	}
@@ -768,7 +874,7 @@ func writeUplinkQueuePrometheus(w io.Writer, depths []int) error {
 
 // writeTerminalReplyPrometheus 输出终端应答处理结果的累计计数。
 // duplicate 表示与终态一致的重复应答；late 表示迟到或与终态矛盾的应答。
-func writeTerminalReplyPrometheus(w io.Writer, snapshot TerminalReplySnapshot) error {
+func writeTerminalReplyPrometheus(w io.Writer, role Role, snapshot TerminalReplySnapshot) error {
 	lines := []struct {
 		outcome string
 		value   int64
@@ -787,7 +893,9 @@ func writeTerminalReplyPrometheus(w io.Writer, snapshot TerminalReplySnapshot) e
 		return err
 	}
 	for _, line := range lines {
-		if _, err := fmt.Fprintf(w, "jt808_terminal_reply_total{outcome=%q} %d\n", line.outcome, line.value); err != nil {
+		if _, err := fmt.Fprintf(w, "%s\n",
+			writeSample("jt808_terminal_reply_total", role, fmt.Sprint(line.value),
+				fmt.Sprintf("outcome=%q", line.outcome))); err != nil {
 			return err
 		}
 	}
@@ -795,7 +903,7 @@ func writeTerminalReplyPrometheus(w io.Writer, snapshot TerminalReplySnapshot) e
 }
 
 // writeOrphanPrometheus 输出孤儿文件扫描的累计指标与最近一次运行信息。
-func writeOrphanPrometheus(w io.Writer, snapshot OrphanSnapshot) error {
+func writeOrphanPrometheus(w io.Writer, role Role, snapshot OrphanSnapshot) error {
 	for _, line := range []struct {
 		name  string
 		help  string
@@ -806,23 +914,23 @@ func writeOrphanPrometheus(w io.Writer, snapshot OrphanSnapshot) error {
 		{"jt808_orphan_files_skipped_total", "Files skipped by the orphan scan (recent, temporary or still referenced).", snapshot.Skipped},
 		{"jt808_orphan_scan_failures_total", "Errors encountered by the orphan media scan.", snapshot.Failures},
 	} {
-		if _, err := fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s counter\n%s %d\n",
-			line.name, line.help, line.name, line.name, line.value); err != nil {
+		if _, err := fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s counter\n%s\n",
+			line.name, line.help, line.name, writeSample(line.name, role, fmt.Sprint(line.value))); err != nil {
 			return err
 		}
 	}
 	if _, err := fmt.Fprintf(w,
 		"# HELP jt808_orphan_scan_last_run_timestamp_seconds Unix timestamp of the last orphan media scan.\n"+
-			"# TYPE jt808_orphan_scan_last_run_timestamp_seconds gauge\n"+
-			"jt808_orphan_scan_last_run_timestamp_seconds %s\n",
-		strconv.FormatFloat(float64(snapshot.LastRunUnixMilli)/1000, 'f', -1, 64)); err != nil {
+			"# TYPE jt808_orphan_scan_last_run_timestamp_seconds gauge\n%s\n",
+		writeSample("jt808_orphan_scan_last_run_timestamp_seconds", role,
+			strconv.FormatFloat(float64(snapshot.LastRunUnixMilli)/1000, 'f', -1, 64))); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(w,
 		"# HELP jt808_orphan_scan_last_run_duration_seconds Duration of the last orphan media scan.\n"+
-			"# TYPE jt808_orphan_scan_last_run_duration_seconds gauge\n"+
-			"jt808_orphan_scan_last_run_duration_seconds %s\n",
-		strconv.FormatFloat(snapshot.LastRunDuration.Seconds(), 'f', -1, 64)); err != nil {
+			"# TYPE jt808_orphan_scan_last_run_duration_seconds gauge\n%s\n",
+		writeSample("jt808_orphan_scan_last_run_duration_seconds", role,
+			strconv.FormatFloat(snapshot.LastRunDuration.Seconds(), 'f', -1, 64))); err != nil {
 		return err
 	}
 	return nil
@@ -839,15 +947,16 @@ var retentionMetricCategories = []string{
 }
 
 // writeRetentionPrometheus 输出历史数据清理任务的累计指标。
-func writeRetentionPrometheus(w io.Writer, snapshot RetentionSnapshot) error {
+func writeRetentionPrometheus(w io.Writer, role Role, snapshot RetentionSnapshot) error {
 	if _, err := fmt.Fprintf(w,
 		"# HELP jt808_retention_deleted_total Rows deleted by the historical retention cleanup.\n"+
 			"# TYPE jt808_retention_deleted_total counter\n"); err != nil {
 		return err
 	}
 	for _, category := range retentionMetricCategories {
-		if _, err := fmt.Fprintf(w, "jt808_retention_deleted_total{category=%q} %d\n",
-			category, snapshot.Deleted[category]); err != nil {
+		if _, err := fmt.Fprintf(w, "%s\n",
+			writeSample("jt808_retention_deleted_total", role, fmt.Sprint(snapshot.Deleted[category]),
+				fmt.Sprintf("category=%q", category))); err != nil {
 			return err
 		}
 	}
@@ -857,23 +966,24 @@ func writeRetentionPrometheus(w io.Writer, snapshot RetentionSnapshot) error {
 		return err
 	}
 	for _, category := range retentionMetricCategories {
-		if _, err := fmt.Fprintf(w, "jt808_retention_failures_total{category=%q} %d\n",
-			category, snapshot.Failures[category]); err != nil {
+		if _, err := fmt.Fprintf(w, "%s\n",
+			writeSample("jt808_retention_failures_total", role, fmt.Sprint(snapshot.Failures[category]),
+				fmt.Sprintf("category=%q", category))); err != nil {
 			return err
 		}
 	}
 	if _, err := fmt.Fprintf(w,
 		"# HELP jt808_retention_last_run_timestamp_seconds Unix timestamp of the last retention cleanup run.\n"+
-			"# TYPE jt808_retention_last_run_timestamp_seconds gauge\n"+
-			"jt808_retention_last_run_timestamp_seconds %s\n",
-		strconv.FormatFloat(float64(snapshot.LastRunUnixMilli)/1000, 'f', -1, 64)); err != nil {
+			"# TYPE jt808_retention_last_run_timestamp_seconds gauge\n%s\n",
+		writeSample("jt808_retention_last_run_timestamp_seconds", role,
+			strconv.FormatFloat(float64(snapshot.LastRunUnixMilli)/1000, 'f', -1, 64))); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(w,
 		"# HELP jt808_retention_last_run_duration_seconds Duration of the last retention cleanup run.\n"+
-			"# TYPE jt808_retention_last_run_duration_seconds gauge\n"+
-			"jt808_retention_last_run_duration_seconds %s\n",
-		strconv.FormatFloat(snapshot.LastRunDuration.Seconds(), 'f', -1, 64)); err != nil {
+			"# TYPE jt808_retention_last_run_duration_seconds gauge\n%s\n",
+		writeSample("jt808_retention_last_run_duration_seconds", role,
+			strconv.FormatFloat(snapshot.LastRunDuration.Seconds(), 'f', -1, 64))); err != nil {
 		return err
 	}
 	return nil
