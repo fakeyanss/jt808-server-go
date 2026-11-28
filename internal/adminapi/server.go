@@ -32,6 +32,10 @@ type Dependencies struct {
 	Alarms    repository.AlarmRepository
 	// Probes 提供就绪检查与指标采集；nil 时 /readyz 恒为就绪、/metrics 输出零值。
 	Probes *observability.Provider
+	// Role 是当前进程角色，写入启动日志与指标 role 标签。
+	Role observability.Role
+	// Ops 表示是否注册会话与历史查询路由；只有 control（含 standalone）为 true。
+	Ops bool
 }
 
 // Server 是管理面 HTTP 服务。
@@ -88,7 +92,7 @@ func NewServer(opts config.AdminOptions, deps Dependencies) *Server {
 	secured.GET("/ping", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
-	// 指标含连接与命令规模，与管理面其它接口一样要求 Bearer token。
+	// 指标含连接与命令规模；admin.token 为空时整个管理面免鉴权，非空时要求 Bearer token。
 	secured.GET("/metrics", func(c *gin.Context) {
 		c.Header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		snapshot := deps.Probes.Snapshot(c.Request.Context())
@@ -96,8 +100,11 @@ func NewServer(opts config.AdminOptions, deps Dependencies) *Server {
 			log.Warn().Err(err).Msg("Fail to write metrics response")
 		}
 	})
-	registerSessionRoutes(secured, deps)
-	registerHistoryRoutes(secured, deps)
+	// 会话与历史查询依赖 control 的运行时与业务库，只有 control 角色注册。
+	if deps.Ops {
+		registerSessionRoutes(secured, deps)
+		registerHistoryRoutes(secured, deps)
+	}
 
 	engine.NoRoute(func(c *gin.Context) {
 		writeJSONError(c, http.StatusNotFound, codeNotFound, "route not found")
@@ -143,7 +150,11 @@ func (s *Server) Start() error {
 	if s.listener == nil {
 		return errors.New("admin server is not listening")
 	}
-	log.Info().Str("addr", s.listener.Addr().String()).Msg("Admin API server started")
+	log.Info().
+		Str("addr", s.listener.Addr().String()).
+		Str("role", string(s.deps.Role)).
+		Bool("ops_routes", s.deps.Ops).
+		Msg("Admin API server started")
 	if err := s.httpServer.Serve(s.listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error().Err(err).Msg("Admin API server stopped unexpectedly")
 		return err

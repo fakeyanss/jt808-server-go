@@ -29,6 +29,7 @@ func TestClockSkewSnapshot(t *testing.T) {
 func TestWritePrometheusExposesRequiredMetrics(t *testing.T) {
 	var buf bytes.Buffer
 	snapshot := Snapshot{
+		Role:                 RoleStandalone,
 		ConnectedSessions:    2,
 		AckPending:           3,
 		AckTimeouts:          4,
@@ -53,36 +54,62 @@ func TestWritePrometheusExposesRequiredMetrics(t *testing.T) {
 
 	output := buf.String()
 	for _, want := range []string{
-		"jt808_sessions_connected 2",
-		"jt808_ack_pending 3",
-		"jt808_ack_timeouts_total 4",
-		"jt808_outbox_pending 5",
-		"jt808_outbox_expired 6",
-		"jt808_media_streams 7",
-		"jt808_attachments_active 8",
-		"jt808_attachments_completed_total 9",
-		"jt808_media_files 10",
-		"jt808_media_file_bytes 11",
-		"jt808_uplink_delivered_total 12",
-		"jt808_uplink_failed_total 13",
-		"jt808_uplink_timeouts_total 14",
-		"jt808_uplink_dropped_total 15",
-		"jt808_uplink_rejected_total 16",
-		"jt808_uplink_in_flight 17",
-		"jt808_uplink_queue_depth{shard=\"0\"} 7",
-		"jt808_uplink_queue_depth{shard=\"1\"} 11",
-		"jt808_downlink_directory_hit_total 18",
-		"jt808_downlink_offline_total 19",
-		"jt808_uplink_fenced_total 20",
-		"jt808_gateway_node_fenced_total 21",
-		"jt808_gateway_nodes_online 22",
-		"jt808_gateway_nodes_offline 23",
-		"jt808_gateway_nodes_expired 24",
+		`jt808_sessions_connected{role="standalone"} 2`,
+		`jt808_ack_pending{role="standalone"} 3`,
+		`jt808_ack_timeouts_total{role="standalone"} 4`,
+		`jt808_outbox_pending{role="standalone"} 5`,
+		`jt808_outbox_expired{role="standalone"} 6`,
+		`jt808_media_streams{role="standalone",scope="local"} 7`,
+		`jt808_attachments_active{role="standalone",scope="local"} 8`,
+		`jt808_attachments_completed_total{role="standalone",scope="local"} 9`,
+		`jt808_media_files{role="standalone"} 10`,
+		`jt808_media_file_bytes{role="standalone"} 11`,
+		`jt808_uplink_delivered_total{role="standalone"} 12`,
+		`jt808_uplink_failed_total{role="standalone"} 13`,
+		`jt808_uplink_timeouts_total{role="standalone"} 14`,
+		`jt808_uplink_dropped_total{role="standalone"} 15`,
+		`jt808_uplink_rejected_total{role="standalone"} 16`,
+		`jt808_uplink_in_flight{role="standalone"} 17`,
+		`jt808_uplink_queue_depth{role="standalone",shard="0"} 7`,
+		`jt808_uplink_queue_depth{role="standalone",shard="1"} 11`,
+		`jt808_downlink_directory_hit_total{role="standalone"} 18`,
+		`jt808_downlink_offline_total{role="standalone"} 19`,
+		`jt808_uplink_fenced_total{role="standalone"} 20`,
+		`jt808_gateway_node_fenced_total{role="standalone"} 21`,
+		`jt808_gateway_nodes_online{role="standalone"} 22`,
+		`jt808_gateway_nodes_offline{role="standalone"} 23`,
+		`jt808_gateway_nodes_expired{role="standalone"} 24`,
 	} {
 		require.Contains(t, output, want)
 	}
 	require.Contains(t, output, "# TYPE jt808_ack_timeouts_total counter")
 	require.Contains(t, output, "# TYPE jt808_sessions_connected gauge")
+}
+
+// 指标组过滤决定每个角色暴露哪些序列，避免恒 0 指标污染看板。
+func TestWritePrometheusFiltersByRoleGroups(t *testing.T) {
+	snapshot := Snapshot{
+		Role:              RoleGateway,
+		Groups:            []Group{GroupSessions, GroupUplinkSink},
+		ConnectedSessions: 2,
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, WritePrometheus(&buf, snapshot))
+	output := buf.String()
+	require.Contains(t, output, `jt808_sessions_connected{role="gateway"} 2`)
+	require.Contains(t, output, `jt808_uplink_delivered_total{role="gateway"} 0`)
+	require.NotContains(t, output, "jt808_outbox_pending")
+	require.NotContains(t, output, "jt808_media_streams")
+
+	buf.Reset()
+	require.NoError(t, WritePrometheus(&buf, Snapshot{
+		Role:         RoleControl,
+		Groups:       []Group{GroupMediaStreams},
+		MediaStreams: 4,
+	}))
+	require.Contains(t, buf.String(), `jt808_media_streams{role="control",scope="remote"} 4`)
+	require.NotContains(t, buf.String(), "jt808_sessions_connected")
 }
 
 func TestRetentionMetricsExposed(t *testing.T) {
@@ -100,15 +127,19 @@ func TestRetentionMetricsExposed(t *testing.T) {
 	require.Equal(t, 1500*time.Millisecond, snapshot.LastRunDuration)
 
 	var buf bytes.Buffer
-	require.NoError(t, WritePrometheus(&buf, Snapshot{Retention: snapshot}))
+	require.NoError(t, WritePrometheus(&buf, Snapshot{
+		Role:      RoleControl,
+		Groups:    []Group{GroupRetention},
+		Retention: snapshot,
+	}))
 	output := buf.String()
 	for _, want := range []string{
-		`jt808_retention_deleted_total{category="locations"} 3`,
-		`jt808_retention_deleted_total{category="mediaFiles"} 2`,
-		`jt808_retention_deleted_total{category="alarms"} 0`,
-		`jt808_retention_failures_total{category="alarms"} 1`,
-		"jt808_retention_last_run_timestamp_seconds 1700000000",
-		"jt808_retention_last_run_duration_seconds 1.5",
+		`jt808_retention_deleted_total{role="control",category="locations"} 3`,
+		`jt808_retention_deleted_total{role="control",category="mediaFiles"} 2`,
+		`jt808_retention_deleted_total{role="control",category="alarms"} 0`,
+		`jt808_retention_failures_total{role="control",category="alarms"} 1`,
+		`jt808_retention_last_run_timestamp_seconds{role="control"} 1700000000`,
+		`jt808_retention_last_run_duration_seconds{role="control"} 1.5`,
 	} {
 		require.Contains(t, output, want)
 	}
@@ -128,15 +159,19 @@ func TestOrphanMetricsExposed(t *testing.T) {
 	require.Equal(t, 250*time.Millisecond, snapshot.LastRunDuration)
 
 	var buf bytes.Buffer
-	require.NoError(t, WritePrometheus(&buf, Snapshot{Orphan: snapshot}))
+	require.NoError(t, WritePrometheus(&buf, Snapshot{
+		Role:   RoleControl,
+		Groups: []Group{GroupOrphan},
+		Orphan: snapshot,
+	}))
 	output := buf.String()
 	for _, want := range []string{
-		"jt808_orphan_files_scanned_total 10",
-		"jt808_orphan_files_deleted_total 3",
-		"jt808_orphan_files_skipped_total 7",
-		"jt808_orphan_scan_failures_total 1",
-		"jt808_orphan_scan_last_run_timestamp_seconds 1700000000",
-		"jt808_orphan_scan_last_run_duration_seconds 0.25",
+		`jt808_orphan_files_scanned_total{role="control"} 10`,
+		`jt808_orphan_files_deleted_total{role="control"} 3`,
+		`jt808_orphan_files_skipped_total{role="control"} 7`,
+		`jt808_orphan_scan_failures_total{role="control"} 1`,
+		`jt808_orphan_scan_last_run_timestamp_seconds{role="control"} 1700000000`,
+		`jt808_orphan_scan_last_run_duration_seconds{role="control"} 0.25`,
 	} {
 		require.Contains(t, output, want)
 	}
