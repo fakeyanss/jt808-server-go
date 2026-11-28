@@ -19,7 +19,7 @@
             "program": "cmd/jt808-client/main.go",
             // "args": [
             //     "-c",
-            //     "client/configs/default.yaml"
+            //     "client/conf/default.yaml"
             // ]
         },
         {
